@@ -1,0 +1,35 @@
+# Cerebro Sync
+
+An Obsidian plugin that incrementally synchronizes a vault with a GitHub repository using only Obsidian APIs. It works on desktop and Android without Git or Node runtime APIs in the shipped plugin.
+
+## Build and validate
+
+```powershell
+npm test
+npm run typecheck
+npm run lint
+npm run build
+npm run validate:test-vault
+```
+
+`validate:test-vault` installs the built plugin into the disposable ignored path `.tmp/cerebro-sync-test-vault`. It never opens, modifies, or reads a real vault.
+
+## GitHub setup
+
+Set `CEREBRO_GITHUB_CLIENT_ID` **at build time** to enable GitHub device flow:
+
+```powershell
+$env:CEREBRO_GITHUB_CLIENT_ID = "your-public-client-id"
+npm run build
+```
+
+Only the public client ID is embedded. Do not put a client secret, PAT, or any credential in source, build arguments, logs, or release artifacts. If this variable is absent, the settings UI clearly marks device flow unavailable and the masked manual personal-access-token fallback continues to work.
+
+The plugin stores credentials only in its own `.obsidian/plugins/cerebro-sync/data.json`, which is unconditionally excluded from syncing. Signing out deletes the token while retaining sync metadata. GitHub integration tests are opt-in: set `CEREBRO_GITHUB_TEST=1` together with explicit test credentials; they skip by default.
+
+## Release setup
+
+1. Create/configure the GitHub OAuth application outside this repository and copy only its public client ID into the release build environment.
+2. Build and run all validation commands above.
+3. Confirm the disposable test-vault script, not a real vault, was used.
+4. Publish the generated `main.js`, `manifest.json`, and release notes; never publish `data.json` or credentials.

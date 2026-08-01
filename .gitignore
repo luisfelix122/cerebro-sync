@@ -1,0 +1,7 @@
+.atl/
+.tmp/
+node_modules/
+coverage/
+.env
+.env.*
+*.log
