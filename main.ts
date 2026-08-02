@@ -4,6 +4,7 @@ import { ObsidianLifecycle } from "./src/adapters/obsidian/lifecycle";
 import { PluginDataStore } from "./src/adapters/obsidian/plugin-store";
 import { ObsidianVaultStore } from "./src/adapters/obsidian/vault-store";
 import { SyncEngine } from "./src/domain/sync-engine";
+import { requiresManualConfirmation } from "./src/contracts/sync-safety-policy";
 import { SyncRunner } from "./src/domain/state-machine";
 import { sha256Hex } from "./src/primitives/hash";
 import { DEFAULT_SETTINGS, deviceFlowMessage, type SyncSettings, updateSettings } from "./src/ui/settings";
@@ -31,14 +32,12 @@ export default class CerebroSyncPlugin extends Plugin {
       const token = await this.store.getToken();
       if (!token || !this.pluginSettings.repository) { this.status.setFailure("Connect GitHub and select a repository and branch first."); this.renderStatus(); return; }
       this.status.setProgress("syncing", "Sync in progress"); this.renderStatus();
-      const engine = new SyncEngine({ vault, remote: new GitDataRemoteAdapter(new GitHubClient(requestUrl), () => token), metadata: this.store, clock: { now: () => new Date(), sleep: (milliseconds, abortSignal) => new Promise((resolve, reject) => { const id = setTimeout(resolve, milliseconds); abortSignal?.addEventListener("abort", () => { clearTimeout(id); reject(Object.assign(new Error("Cancelled"), { name: "AbortError" })); }, { once: true }); }) }, random: Math.random, hash: sha256Hex, device: { id: (await this.store.load()).device.id || crypto.randomUUID(), label: this.pluginSettings.deviceLabel }, target: { owner: this.pluginSettings.repository.owner, repository: this.pluginSettings.repository.name, branch: this.pluginSettings.repository.branch } });
-      const firstSync = !(await this.store.load()).base.commit;
-      if (firstSync) {
-        await engine.run(signal, { dryRun: true });
-        if (!window.confirm("First sync dry-run completed. Publish this plan?")) { this.status.setCancelled(); this.renderStatus(); return; }
-      }
-      const result = await engine.run(signal);
-      if (result.status === "cancelled") this.status.setCancelled(); else if (result.status === "success") { const checkpoint = (await this.store.load()).base; this.status.complete(checkpoint, (await this.store.load()).conflicts.length); } else this.status.setFailure("The branch changed repeatedly. Retry safely.");
+       const engine = new SyncEngine({ vault, remote: new GitDataRemoteAdapter(new GitHubClient(requestUrl), () => token), metadata: this.store, clock: { now: () => new Date(), sleep: (milliseconds, abortSignal) => new Promise((resolve, reject) => { const id = setTimeout(resolve, milliseconds); abortSignal?.addEventListener("abort", () => { clearTimeout(id); reject(Object.assign(new Error("Cancelled"), { name: "AbortError" })); }, { once: true }); }) }, random: Math.random, hash: sha256Hex, device: { id: (await this.store.load()).device.id || crypto.randomUUID(), label: this.pluginSettings.deviceLabel }, vaultId: await this.store.getOrCreateVaultId(), target: { owner: this.pluginSettings.repository.owner, repository: this.pluginSettings.repository.name, branch: this.pluginSettings.repository.branch } });
+       const preview = await engine.run(signal, { dryRun: true });
+       const confirmationRequired = preview.status === "confirmation-required" && requiresManualConfirmation(preview.preview!.action);
+       if (confirmationRequired && !window.confirm(`Sync preview: ${preview.preview!.action}. Continue with the exact current plan?`)) { this.status.setCancelled(); this.renderStatus(); return; }
+       const result = await engine.run(signal, confirmationRequired ? { confirmationToken: preview.preview?.token } : {});
+       if (result.status === "cancelled") this.status.setCancelled(); else if (result.status === "success") { const checkpoint = (await this.store.load()).base; this.status.complete(checkpoint, (await this.store.load()).conflicts.length); } else if (result.status === "confirmation-required") this.status.setFailure("The sync plan changed. Review and confirm the new preview."); else this.status.setFailure("The branch changed repeatedly. Retry safely.");
       this.renderStatus();
     }, { now: () => new Date(), sleep: async milliseconds => { await new Promise(resolve => setTimeout(resolve, milliseconds)); } });
     this.lifecycle = new ObsidianLifecycle(this.app.vault, this.runner, { intervalMinutes: this.pluginSettings.intervalMinutes, onSave: this.pluginSettings.onSave, onTimer: () => { void this.runner?.trigger("timer"); }, consumeSelfWrite: path => vault.consumeSelfWrite(path), registerEvent: event => this.registerEvent(event as never) });
