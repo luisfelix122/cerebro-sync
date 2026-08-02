@@ -5,14 +5,20 @@ An Obsidian plugin that incrementally synchronizes a vault with a GitHub reposit
 ## Build and validate
 
 ```powershell
-npm test
+npm ci
+npm run build
 npm run typecheck
 npm run lint
-npm run build
-npm run validate:test-vault
+npm test -- --run
 ```
 
-`validate:test-vault` installs the built plugin into the disposable ignored path `.tmp/cerebro-sync-test-vault`. It never opens, modifies, or reads a real vault.
+`validate:test-vault` is intentionally not part of automated CI. It installs the built plugin into the disposable ignored path `.tmp/cerebro-sync-test-vault`; it never opens, modifies, or reads a real vault.
+
+## CI quality gates
+
+GitHub Actions runs the stable `quality-gates` check for every pull request and every push to `main`. The check uses a clean lockfile install and runs build, typecheck, lint, and non-watch tests without secrets, live GitHub integration tests, vault access, releases, or deployments.
+
+CI changes are delivered first through an approved issue and a separate `ci/*` pull request with one `type:chore` label. Keep the repository private until its hosted `quality-gates` run succeeds and the check is required by repository rules. PR #2 remains untouched until this CI work is merged and its existing receipt is validated against the updated base.
 
 ## GitHub setup
 
