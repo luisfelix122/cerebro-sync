@@ -57,6 +57,8 @@ describe("work unit 3 integration boundaries", () => {
 
   it("uses requestUrl-shaped Git Data requests, pagination, CAS, and redacted errors", async () => {
     const request = vi.fn(async (options: { url: string; method: string }) => {
+      if (options.url.includes("/user/repos")) return { json: [{ name: "notes", owner: { login: "octocat" } }] };
+      if (options.url.includes("/branches?")) return { json: [{ name: "main" }] };
       if (options.url.includes("/git/ref/")) return { json: { object: { sha: "commit" } } };
       if (options.url.includes("/git/commits/commit")) return { json: { tree: { sha: "tree" } } };
       if (options.url.includes("/git/trees/tree")) return { json: { tree: [{ path: "note.md", type: "blob", sha: "blob", size: 4 }], truncated: false } };
@@ -77,10 +79,25 @@ describe("work unit 3 integration boundaries", () => {
     const requestsBeforeWrongBranch = request.mock.calls.length;
     await expect(remote.updateRef("refs/heads/other", "new-commit", "commit")).rejects.toMatchObject({ kind: "request" });
     expect(request).toHaveBeenCalledTimes(requestsBeforeWrongBranch);
-    await expect(remote.listRepositories()).resolves.toEqual([]);
-    await expect(remote.listBranches(target)).resolves.toEqual([]);
+    await expect(remote.listRepositories()).resolves.toEqual([{ owner: "octocat", repository: "notes" }]);
+    await expect(remote.listBranches(target)).resolves.toEqual(["main"]);
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: "PATCH", url: expect.stringContaining("/git/refs/heads/main") }));
     expect(new GitHubRequestError("offline", "Authorization: Bearer ghp_secret_token").message).not.toContain("ghp_secret_token");
+  });
+
+  it("retains repeated tree SHAs under distinct prefixes during traversal", async () => {
+    const request = vi.fn(async (options: { url: string }) => {
+      if (options.url.includes("/git/ref/")) return { json: { object: { sha: "commit" } } };
+      if (options.url.includes("/git/commits/commit")) return { json: { tree: { sha: "root" } } };
+      if (options.url.includes("/git/trees/root")) return { json: { tree: [{ path: "left", type: "tree", sha: "shared" }, { path: "right", type: "tree", sha: "shared" }], truncated: false } };
+      if (options.url.includes("/git/trees/shared")) return { json: { tree: [{ path: "note.md", type: "blob", sha: "note", size: 4 }], truncated: false } };
+      return { json: {} };
+    });
+    const remote = new GitDataRemoteAdapter(new GitHubClient(request as never), () => "ghp_secret_token");
+    await remote.head({ owner: "octocat", repository: "notes", branch: "main" });
+    const entries = await remote.tree("root");
+
+    expect(entries.filter(entry => entry.type === "blob").map(entry => entry.path).sort()).toEqual(["left/note.md", "right/note.md"]);
   });
 
   it("supports device flow when configured, PAT fallback always, cancellation, interval validation, and lifecycle cleanup", async () => {
@@ -115,11 +132,9 @@ describe("work unit 3 integration boundaries", () => {
     });
     const remote = new GitDataRemoteAdapter(new GitHubClient(request as never), () => "ghp_secret_token");
     const engine = new (await import("../../src/domain/sync-engine")).SyncEngine({ vault: local, remote, metadata: store, clock: { now: () => new Date("2026-01-01"), sleep: vi.fn() }, random: () => 0, hash: async value => decode(value), device: { id: "device", label: "Laptop" }, target: { owner: "octocat", repository: "notes", branch: "main" } });
-    await expect(engine.run(undefined, { dryRun: true })).resolves.toMatchObject({ status: "success", dryRun: true });
+    const preview = await engine.run(undefined, { dryRun: true });
+    expect(preview).toMatchObject({ status: "confirmation-required", dryRun: true });
     expect((await store.load()).base.commit).toBe("");
-    await expect(engine.run()).resolves.toMatchObject({ status: "success" });
+    await expect(engine.run(undefined, { confirmationToken: preview.preview?.token })).resolves.toMatchObject({ status: "success" });
     expect((await store.load()).base.commit).toBe("new-commit");
   });
-
-
-

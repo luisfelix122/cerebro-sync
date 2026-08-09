@@ -63,8 +63,9 @@ export class GitDataRemoteAdapter {
   async treePage(treeSha: string, page?: string, signal?: AbortSignal): Promise<import("../../ports/remote").RemoteTreePage> {
     const state = cursor(page); if (!page) state.pending.push({ sha: treeSha, prefix: "" });
     const current = state.pending.shift(); if (!current) return { entries: [] };
-    if (state.seen.includes(current.sha)) return this.treePage(treeSha, nextCursor(state), signal);
-    state.seen.push(current.sha);
+    const identity = `${current.sha}\u0000${current.prefix}`;
+    if (state.seen.includes(identity)) return this.treePage(treeSha, nextCursor(state), signal);
+    state.seen.push(identity);
     const response = await this.client.request<GitTreeResponse>(`/repos/${this.ownerRepo()}/git/trees/${current.sha}`, { token: this.requiredToken(), signal });
     if (response.truncated) throw new GitHubRequestError("request", "GitHub returned a truncated tree; sync stopped before transfer.");
     const entries = response.tree.map(entry => ({ path: `${current.prefix}${entry.path}`, sha: entry.sha, size: entry.size ?? 0, type: entry.type }));

@@ -24,6 +24,25 @@ function remote(): RemotePort {
 }
 
 describe("transfer preflight boundaries", () => {
+  it("rejects portable canonical collisions before any content read", async () => {
+    const vault = vaultWith([{ path: "Notes/Plan.md", size: 1, modifiedAt: 0 }, { path: "notes/plan.md", size: 1, modifiedAt: 0 }]);
+    const remotePort = remote();
+
+    await expect(preflightTransferBoundaries({ vault, remote: remotePort, remoteTree: [] })).rejects.toThrow("Canonical path collision");
+
+    expect(vault.read).not.toHaveBeenCalled();
+    expect(remotePort.blob).not.toHaveBeenCalled();
+  });
+
+  it("rejects local/remote canonical collisions before planning", async () => {
+    const vault = vaultWith([{ path: "note.md", size: 1, modifiedAt: 0 }]);
+    const remotePort = remote();
+
+    await expect(preflightTransferBoundaries({ vault, remote: remotePort, remoteTree: [{ path: "NOTE.md", sha: "x", size: 1, type: "blob" }] })).rejects.toThrow("Canonical path collision");
+
+    expect(vault.read).not.toHaveBeenCalled();
+    expect(remotePort.blob).not.toHaveBeenCalled();
+  });
   it("rejects a local 100 MB file before VaultPort.read", async () => {
     const vault = vaultWith([{ path: "movie.mp4", size: 100_000_000, modifiedAt: 0 }]);
     const remotePort = remote();
