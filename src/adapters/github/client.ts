@@ -2,26 +2,31 @@ import { redactSensitiveText } from "../../contracts/redaction";
 
 export type GitHubErrorKind = "offline" | "rate-limit" | "unauthorized" | "not-found" | "race" | "request";
 export class GitHubRequestError extends Error {
-  constructor(public readonly kind: GitHubErrorKind, message: string, public readonly retryAfter?: string) { super(redactSensitiveText(message)); this.name = "GitHubRequestError"; }
+  constructor(public readonly kind: GitHubErrorKind, message: string, public readonly retryAfter?: string, public readonly oauthError?: "authorization_pending" | "slow_down") { super(redactSensitiveText(message)); this.name = "GitHubRequestError"; }
 }
 export interface RequestUrlLike { (options: { url: string; method?: string; headers?: Record<string, string>; body?: string; throw?: boolean }): Promise<{ json: unknown; status?: number; headers?: Record<string, string> }>; }
+type CancellationPolicy = "abort" | "reconcile";
 
 export class GitHubClient {
   constructor(private readonly requestUrl: RequestUrlLike) {}
-  async request<T>(path: string, options: { method?: string; token?: string; body?: unknown; signal?: AbortSignal; cacheBust?: boolean } = {}): Promise<T> {
+  async request<T>(path: string, options: { method?: string; token?: string; body?: unknown; signal?: AbortSignal; cacheBust?: boolean; cancellationPolicy?: CancellationPolicy } = {}): Promise<T> {
     this.assertActive(options.signal);
+    const method = options.method ?? "GET";
+    const mustReconcile = isMutation(method) && (options.cancellationPolicy ?? "reconcile") === "reconcile";
     try {
       const url = path.startsWith("http") ? path : `https://api.github.com${path}`;
-      const result = await this.requestUrl({
+      const request = this.requestUrl({
         url: options.cacheBust ? `${url}${url.includes("?") ? "&" : "?"}cerebro_ref=${Date.now()}` : url,
-        method: options.method ?? "GET",
+        method,
         headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(options.cacheBust ? { "Cache-Control": "no-cache", Pragma: "no-cache" } : {}), ...(options.body === undefined ? {} : { "Content-Type": "application/json" }), ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}) },
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
         throw: true,
       });
-      this.assertActive(options.signal); return result.json as T;
+      const result = await (mustReconcile ? request : raceWithAbort(request, options.signal));
+      if (!mustReconcile) this.assertActive(options.signal);
+      return result.json as T;
     } catch (error) {
-      if (options.signal?.aborted) throw abort();
+      if (options.signal?.aborted && !mustReconcile) throw abort();
       throw mapError(error);
     }
   }
@@ -37,17 +42,38 @@ const nextCursor = (value: TreeCursor): string | undefined => value.pending.leng
 
 export function mapError(error: unknown): GitHubRequestError {
   if (error instanceof GitHubRequestError) return error;
-  const value = error as { status?: number; message?: string; response?: { status?: number; headers?: Record<string, string>; text?: string } };
+  const value = error as { status?: number; message?: string; error?: unknown; response?: { status?: number; headers?: Record<string, string>; text?: string; json?: { error?: unknown } } };
   const status = value.status ?? value.response?.status;
   const message = value.message ?? value.response?.text ?? "GitHub request failed.";
+  const oauthError = oauthErrorFrom(value.error, value.message, value.response?.text, value.response?.json?.error);
   if (status === 401 || status === 403 && !value.response?.headers?.["x-ratelimit-reset"]) return new GitHubRequestError("unauthorized", "GitHub authentication failed. Sign in again.");
   if (status === 429 || value.response?.headers?.["x-ratelimit-remaining"] === "0") return new GitHubRequestError("rate-limit", "GitHub rate limit reached. Retry after the reset time.", value.response?.headers?.["x-ratelimit-reset"]);
   if (status === 404) return new GitHubRequestError("not-found", "The selected repository or branch was not found.");
   if (status === 409 || status === 422) return new GitHubRequestError("race", "The branch changed while syncing. Retry safely.");
   if (!status || error instanceof TypeError) return new GitHubRequestError("offline", "Network unavailable. Retry when you are online.");
-  return new GitHubRequestError("request", message);
+  return new GitHubRequestError("request", message, undefined, oauthError);
+}
+function oauthErrorFrom(...values: unknown[]): "authorization_pending" | "slow_down" | undefined {
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const match = /(?:^|[^a-z_])(authorization_pending|slow_down)(?:$|[^a-z_])/.exec(value);
+    if (match) return match[1] as "authorization_pending" | "slow_down";
+  }
+  return undefined;
 }
 function abort(): Error { return Object.assign(new Error("Cancelled"), { name: "AbortError" }); }
+function isMutation(method: string): boolean { return !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()); }
+function raceWithAbort<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return request;
+  const activeSignal = signal;
+  if (activeSignal.aborted) { void request.catch(() => undefined); return Promise.reject(abort()); }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => finish(abort());
+    function finish(error?: Error, value?: T): void { activeSignal.removeEventListener("abort", onAbort); if (error) reject(error); else resolve(value as T); }
+    activeSignal.addEventListener("abort", onAbort, { once: true });
+    request.then(value => finish(undefined, value), error => finish(error));
+  });
+}
 
 export class GitDataRemoteAdapter {
   constructor(private readonly client: GitHubClient, private readonly token: () => string | null) {}
@@ -118,8 +144,5 @@ function waitForRefVisibility(milliseconds: number, signal?: AbortSignal): Promi
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
-
-
-
 
 
