@@ -1,4 +1,5 @@
 import { isProtectedPath, normalizeVaultPath } from "../../contracts/path";
+import { isTransferPathAllowed } from "../../contracts/transfer";
 import type { VaultFileMetadata, VaultPort } from "../../ports/vault";
 
 interface AdapterLike {
@@ -32,7 +33,8 @@ export class ObsidianVaultStore implements VaultPort {
     const paths = await this.walk("");
     return paths
       .map(path => normalizeVaultPath(path))
-      .filter(path => !isProtectedPath(path))
+      // Workspace state, other plugins, .git and .trash are skipped instead of aborting the whole sync.
+      .filter(path => isTransferPathAllowed(path))
       .map(path => {
         const file = this.vault.getAbstractFileByPath(path);
         return { path, size: file?.stat.size ?? 0, modifiedAt: file?.stat.mtime ?? 0 };
