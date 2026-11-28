@@ -116,7 +116,8 @@ export class SyncEngine {
 function impactFor(plan: Awaited<ReturnType<typeof buildSyncPlan>>): TransitionImpact {
   return { upload: plan.upload.map(item => item.path), download: plan.download.map(item => item.path), localDelete: plan.deleteLocal, remoteDelete: plan.deleteRemote, conflicts: plan.conflicts.map(item => item.path) };
 }
-function kindFor(path: string): SyncFileKind { return path.toLowerCase().endsWith(".json") ? "json" : /\.(png|jpg|jpeg|gif|pdf|zip|mp3|mp4)$/i.test(path) ? "binary" : "text"; }
+/** Only known text formats get line-merge conflicts; anything else (pptx, webp, docx...) is kept intact as binary. */
+export function kindFor(path: string): SyncFileKind { return /\.json$/i.test(path) ? "json" : /\.(md|markdown|txt|css|csv|tsv|canvas|html?|xml|svg|ya?ml|js|ts|tex|bib)$/i.test(path) ? "text" : "binary"; }
 function isNewVault(metadata: SyncMetadata): boolean { return metadata.version === 2 && !metadata.vaultId && !metadata.checkpointId && !metadata.repo.owner && !metadata.repo.name && !metadata.repo.branch && !metadata.base.commit && !metadata.base.tree && Object.keys(metadata.paths).length === 0; }
 function cancelled(): Error { return Object.assign(new Error("Cancelled"), { name: "AbortError" }); }
 function isAbort(error: unknown): boolean { return error instanceof Error && error.name === "AbortError"; }

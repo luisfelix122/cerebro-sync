@@ -73,3 +73,12 @@ describe("real Obsidian vault layouts", () => {
     expect(metadata.saveAtomic).toHaveBeenCalledWith(expect.objectContaining({ base: { commit: "head-1", tree: "tree-1" }, vaultId: "vault-a" }), undefined);
   });
 });
+
+describe("file kinds", () => {
+  it("treats unknown formats as binary so conflicts never inject text markers into them", async () => {
+    const { kindFor } = await import("../../src/domain/sync-engine");
+    for (const path of ["a.pptx", "b.webp", "c.docx", "d.PDF", "e.bak", "noext"]) expect(kindFor(path)).toBe("binary");
+    for (const path of ["n.md", "s.css", "t.txt"]) expect(kindFor(path)).toBe("text");
+    expect(kindFor(".obsidian/app.json")).toBe("json");
+  });
+});
