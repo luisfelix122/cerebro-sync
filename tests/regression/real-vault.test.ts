@@ -112,3 +112,14 @@ describe("existing vault joining its repository", () => {
     expect(merged).toContain("local text"); expect(merged).toContain("remote text");
   });
 });
+
+describe("GitHub OAuth device flow requests", () => {
+  it("asks github.com login endpoints for JSON and keeps the REST media type for the API", async () => {
+    const { GitHubClient } = await import("../../src/adapters/github/client");
+    const seen: Array<{ url: string; accept?: string }> = [];
+    const client = new GitHubClient(async options => { seen.push({ url: options.url, accept: options.headers?.Accept }); return { json: {} }; });
+    await client.request("https://github.com/login/device/code", { method: "POST", body: {}, cancellationPolicy: "abort" });
+    await client.request("/user/repos");
+    expect(seen).toEqual([{ url: "https://github.com/login/device/code", accept: "application/json" }, { url: "https://api.github.com/user/repos", accept: "application/vnd.github+json" }]);
+  });
+});

@@ -18,7 +18,8 @@ export class GitHubClient {
       const request = this.requestUrl({
         url: options.cacheBust ? `${url}${url.includes("?") ? "&" : "?"}cerebro_ref=${Date.now()}` : url,
         method,
-        headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(options.cacheBust ? { "Cache-Control": "no-cache", Pragma: "no-cache" } : {}), ...(options.body === undefined ? {} : { "Content-Type": "application/json" }), ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}) },
+        // github.com OAuth endpoints answer form-encoded unless JSON is requested explicitly.
+        headers: { Accept: url.startsWith("https://github.com/login/") ? "application/json" : "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", ...(options.cacheBust ? { "Cache-Control": "no-cache", Pragma: "no-cache" } : {}), ...(options.body === undefined ? {} : { "Content-Type": "application/json" }), ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}) },
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
         throw: true,
       });
