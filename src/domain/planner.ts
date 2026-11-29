@@ -1,4 +1,4 @@
-import { assertTransferEligible } from "../contracts/transfer";
+import { assertTransferEligible, isTransferPathAllowed } from "../contracts/transfer";
 import { assertUniqueCanonicalPaths } from "../contracts/sync-safety-policy";
 import type { SyncMetadata } from "../metadata/schema";
 import type { RemotePort, RemoteTreeEntry, VaultFileMetadata } from "../ports";
@@ -6,7 +6,7 @@ import type { RemotePort, RemoteTreeEntry, VaultFileMetadata } from "../ports";
 export interface PlannedTransfer { path: string; sha?: string; localSha256?: string; size?: number; }
 export interface PlannedConflict { path: string; sha: string; localSha256: string; size: number; kind: "text" | "json" | "binary"; remoteDevice: string; }
 export interface PlannedLocalTargetState { path: string; present: boolean; sha256?: string; }
-export interface SyncPlan { upload: PlannedTransfer[]; download: PlannedTransfer[]; deleteLocal: string[]; deleteRemote: string[]; conflicts: PlannedConflict[]; localTargetStates: PlannedLocalTargetState[]; contentIdentity: string; }
+export interface SyncPlan { upload: PlannedTransfer[]; download: PlannedTransfer[]; deleteLocal: string[]; deleteRemote: string[]; conflicts: PlannedConflict[]; localTargetStates: PlannedLocalTargetState[]; forget: string[]; contentIdentity: string; }
 
 export async function collectCompleteRemoteTree(remote: Pick<RemotePort, "treePage">, treeSha: string): Promise<RemoteTreeEntry[]> {
   const all: RemoteTreeEntry[] = [];
@@ -16,8 +16,10 @@ export async function collectCompleteRemoteTree(remote: Pick<RemotePort, "treePa
     all.push(...response.entries);
     page = response.nextPage;
   } while (page !== undefined);
-  for (const entry of all) if (entry.type === "blob") assertTransferEligible(entry);
-  return all;
+  // Paths this plugin never syncs (e.g. a workspace.json committed by another tool) stay untouched in the remote tree.
+  const eligible = all.filter(entry => entry.type !== "blob" || isTransferPathAllowed(entry.path));
+  for (const entry of eligible) if (entry.type === "blob") assertTransferEligible(entry);
+  return eligible;
 }
 
 export async function buildSyncPlan(input: {
@@ -56,12 +58,13 @@ export async function buildSyncPlan(input: {
     if (prior && entry.sha === prior.remoteBlobSha) deleteRemote.push(path);
     else download.push({ path, sha: entry.sha, size: entry.size });
   }
-  for (const path of Object.keys(input.metadata.paths)) if (!local.has(path) && !remote.has(path)) deleteRemote.push(path);
+  // Deleted on both sides: nothing to publish, only drop the stale metadata record.
+  const forget = Object.keys(input.metadata.paths).filter(path => !local.has(path) && !remote.has(path)).sort();
   const plan = { upload: sort(upload), download: sort(download), deleteLocal: [...new Set(deleteLocal)].sort(), deleteRemote: [...new Set(deleteRemote)].sort(), conflicts: [...conflicts].sort((a, b) => a.path.localeCompare(b.path)) };
   const localTargetStates = [...new Set([...plan.download.map(item => item.path), ...plan.deleteLocal, ...plan.conflicts.map(item => item.path)])].sort().map(path => {
     const present = local.has(path);
     return present ? { path, present, sha256: localHashes.get(path)! } : { path, present };
   });
-  return { ...plan, localTargetStates, contentIdentity: JSON.stringify({ upload: plan.upload.map(({ path, localSha256 }) => [path, localSha256]), download: plan.download.map(({ path, sha }) => [path, sha]), deleteLocal: plan.deleteLocal, deleteRemote: plan.deleteRemote, conflicts: plan.conflicts.map(({ path, localSha256, sha, kind, remoteDevice }) => [path, localSha256, sha, kind, remoteDevice]), localTargetStates: localTargetStates.map(({ path, present, sha256 }) => [path, present, sha256 ?? null]) }) };
+  return { ...plan, localTargetStates, forget, contentIdentity: JSON.stringify({ upload: plan.upload.map(({ path, localSha256 }) => [path, localSha256]), download: plan.download.map(({ path, sha }) => [path, sha]), deleteLocal: plan.deleteLocal, deleteRemote: plan.deleteRemote, conflicts: plan.conflicts.map(({ path, localSha256, sha, kind, remoteDevice }) => [path, localSha256, sha, kind, remoteDevice]), localTargetStates: localTargetStates.map(({ path, present, sha256 }) => [path, present, sha256 ?? null]) }) };
 }
 function sort(values: PlannedTransfer[]): PlannedTransfer[] { return [...values].sort((a, b) => a.path.localeCompare(b.path)); }

@@ -33,6 +33,12 @@ Only the public client ID is embedded. Do not put a client secret, PAT, or any c
 
 The plugin stores credentials only in its own `.obsidian/plugins/cerebro-sync/data.json`, which is unconditionally excluded from syncing. Signing out deletes the token while retaining sync metadata. GitHub integration tests are opt-in: set `CEREBRO_GITHUB_TEST=1` together with explicit test credentials; they skip by default.
 
+## What gets synced
+
+- Every note and attachment in the vault, plus `.obsidian/app.json`, `appearance.json`, `core-plugins.json`, `hotkeys.json` and `.obsidian/snippets/*.css`.
+- Never synced (silently skipped on both sides): other `.obsidian` files such as `workspace.json` and `plugins/`, this plugin's own data, `.cerebro-sync/`, `.git/` and `.trash/`.
+- The target repository must already have at least one commit on the selected branch (create it on GitHub with "Add a README file"). An empty repository has no branch to sync against.
+
 ## Release setup
 
 1. Create/configure the GitHub OAuth application outside this repository and copy only its public client ID into the release build environment.
