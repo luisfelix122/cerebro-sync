@@ -82,3 +82,33 @@ describe("file kinds", () => {
     expect(kindFor(".obsidian/app.json")).toBe("json");
   });
 });
+
+describe("existing vault joining its repository", () => {
+  const gitSha = async (value: string) => (await import("../../src/primitives/hash")).gitBlobSha(bytes(value));
+  async function firstSync(localFiles: Record<string, string>, remoteFiles: Record<string, string>) {
+    const store = new ObsidianVaultStore(realisticVault(localFiles) as never);
+    const entries = await Promise.all(Object.entries(remoteFiles).map(async ([path, value]) => ({ path, sha: await gitSha(value), value })));
+    const remotePort = remote(entries);
+    const metadata: MetadataPort = { load: vi.fn().mockResolvedValue(JSON.parse(JSON.stringify(EMPTY_METADATA)) as SyncMetadata), saveAtomic: vi.fn() };
+    const engine = new SyncEngine({ vault: store, remote: remotePort, metadata, clock, random: () => 0.5, hash, device: { id: "d", label: "Laptop" }, vaultId: "vault-a" });
+    const preview = await engine.run(undefined, { dryRun: true });
+    const result = await engine.run(undefined, { confirmationToken: preview.preview!.token });
+    return { preview: preview.preview!, result, remotePort, metadata, store };
+  }
+
+  it("adopts files that already match the remote without uploading or downloading them", async () => {
+    const { preview, result, remotePort, metadata } = await firstSync({ "a.md": "same", "img/x.png": "\u0089PNG" }, { "a.md": "same", "img/x.png": "\u0089PNG" });
+    expect(preview.counts).toEqual({ upload: 0, download: 0, localDelete: 0, remoteDelete: 0, conflicts: 0 });
+    expect(result.status).toBe("success");
+    expect(remotePort.publish).not.toHaveBeenCalled(); expect(remotePort.blob).not.toHaveBeenCalled();
+    expect(metadata.saveAtomic).toHaveBeenCalledWith(expect.objectContaining({ paths: expect.objectContaining({ "a.md": expect.objectContaining({ remoteBlobSha: await gitSha("same") }) }) }), undefined);
+  });
+
+  it("turns differing content into a conflict that keeps both versions instead of overwriting GitHub", async () => {
+    const { preview, remotePort } = await firstSync({ "a.md": "local text" }, { "a.md": "remote text" });
+    expect(preview.counts).toMatchObject({ upload: 0, conflicts: 1 });
+    const published = vi.mocked(remotePort.publish).mock.calls[0]![0].entries[0]!;
+    const merged = new TextDecoder().decode(published.data);
+    expect(merged).toContain("local text"); expect(merged).toContain("remote text");
+  });
+});

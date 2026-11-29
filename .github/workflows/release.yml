@@ -1,9 +1,14 @@
 name: Release
 
-# Pushing a tag equal to manifest.json's version (e.g. 0.1.2) builds the plugin
-# and publishes main.js + manifest.json as a GitHub release, installable via BRAT.
+# When main gets a manifest.json version that has no release yet (or a matching
+# tag is pushed), build the plugin and publish main.js + manifest.json as a
+# GitHub release, installable and updatable through BRAT.
 on:
   push:
+    branches:
+      - main
+    paths:
+      - manifest.json
     tags:
       - "[0-9]+.[0-9]+.[0-9]+"
 
@@ -27,23 +32,35 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Verify tag matches manifest version
-        run: test "$(node -p "require('./manifest.json').version")" = "$GITHUB_REF_NAME"
+      - name: Resolve version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./manifest.json').version")"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$version" ]; then echo "Tag $GITHUB_REF_NAME does not match manifest $version"; exit 1; fi
+          if gh release view "$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "Release $version already exists"; echo "skip=true" >> "$GITHUB_OUTPUT"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Quality gates
+        if: steps.version.outputs.skip != 'true'
         run: |
           npm run typecheck
           npm run lint
           npm test -- --run
       - name: Build with the public OAuth client ID
+        if: steps.version.outputs.skip != 'true'
         env:
           # Public device-flow client ID only; never a secret.
           CEREBRO_GITHUB_CLIENT_ID: ${{ vars.CEREBRO_GITHUB_CLIENT_ID || 'Ov23liAbfzDZbBUufSQr' }}
         run: npm run build
       - name: Publish release
+        if: steps.version.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" main.js manifest.json \
+          version="${{ steps.version.outputs.version }}"
+          gh release create "$version" main.js manifest.json \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Cerebro Sync $GITHUB_REF_NAME" \
+            --target "$GITHUB_SHA" \
+            --title "Cerebro Sync $version" \
             --notes-file .github/release-notes.md

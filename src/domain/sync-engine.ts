@@ -4,6 +4,9 @@ import { loadBaselineIdentity } from "../metadata/schema";
 import { binaryConflictCompanionPath, resolveConflict } from "./conflicts";
 import { preflightTransferBoundaries } from "./preflight";
 import { buildSyncPlan, collectCompleteRemoteTree } from "./planner";
+import { kindFor } from "./file-kind";
+import { gitBlobSha } from "../primitives/hash";
+export { kindFor };
 import type { ClockPort, MetadataPort, RemotePort, VaultPort } from "../ports";
 import type { PathMetadata, SyncFileKind, SyncMetadata } from "../metadata/schema";
 
@@ -25,7 +28,7 @@ export class SyncEngine {
         const baseline = loadBaselineIdentity(previous);
         const baselineRequired = baseline.status === "baseline-required" && !isNewVault(previous);
         const planningMetadata = baselineRequired ? { ...previous, paths: {} } : previous;
-        const plan = await buildSyncPlan({ local, remote: remoteTree, metadata: planningMetadata, hashLocal: async path => this.hash(await this.deps.vault.read(path, signal)) }); this.assertActive(signal);
+        const plan = await buildSyncPlan({ local, remote: remoteTree, metadata: planningMetadata, hashLocal: async path => this.hash(await this.deps.vault.read(path, signal)), gitBlobShaLocal: async path => gitBlobSha(await this.deps.vault.read(path, signal)) }); this.assertActive(signal);
         const impact = impactFor(plan);
         const preview = createTransitionPreview({ baseline: baseline.status === "ready" ? baseline.baseline : null, selectedTarget: target, fetchedHead: head.commit, vaultIsEmpty: local.length === 0, currentVaultId: this.deps.vaultId ?? previous.vaultId ?? "", impact, planContentIdentity: plan.contentIdentity, baselineRequired });
         const requiresConfirmation = requiresManualConfirmation(preview.action);
@@ -36,7 +39,7 @@ export class SyncEngine {
         await this.revalidateLocalMutationTargets(plan, signal);
         const outcome = await this.applyPlan(plan, previous, confirmedLocalContent, signal);
         if (outcome.entries.length === 0) {
-          if (plan.download.length > 0 || plan.deleteLocal.length > 0 || plan.forget.length > 0 || baseline.status !== "ready") {
+          if (plan.download.length > 0 || plan.deleteLocal.length > 0 || plan.forget.length > 0 || plan.adopt.length > 0 || baseline.status !== "ready") {
             await this.deps.metadata.saveAtomic(this.completed(previous, target, head.commit, head.tree, outcome, {}), signal); this.assertActive(signal);
           }
           return { status: "success", attempts: attempt };
@@ -91,7 +94,7 @@ export class SyncEngine {
     }
   }
   private async applyPlan(plan: Awaited<ReturnType<typeof buildSyncPlan>>, previous: SyncMetadata, confirmedLocalContent: ReadonlyMap<string, Uint8Array>, signal?: AbortSignal): Promise<{ entries: PublishTreeEntry[]; paths: Record<string, PathMetadata>; conflicts: SyncMetadata["conflicts"] }> {
-    const entries: PublishTreeEntry[] = []; const paths = { ...previous.paths }; for (const path of plan.forget) delete paths[path]; const conflicts: SyncMetadata["conflicts"] = [];
+    const entries: PublishTreeEntry[] = []; const paths = { ...previous.paths }; for (const path of plan.forget) delete paths[path]; for (const item of plan.adopt) paths[item.path] = { localSha256: item.localSha256, remoteBlobSha: item.sha, size: item.size, kind: kindFor(item.path), lastDevice: this.deps.device.id, lastSyncAt: this.deps.clock.now().toISOString() }; const conflicts: SyncMetadata["conflicts"] = [];
     const record = async (path: string, data: Uint8Array, remoteBlobSha: string, kind: SyncFileKind): Promise<void> => { paths[path] = { localSha256: await this.hash(data), remoteBlobSha, size: data.byteLength, kind, lastDevice: this.deps.device.id, lastSyncAt: this.deps.clock.now().toISOString() }; };
     for (const item of plan.download) { this.assertActive(signal); const data = await this.deps.remote.blob(item.sha!, signal); this.assertActive(signal); await this.deps.vault.writeSafe(item.path, data, signal); this.assertActive(signal); await record(item.path, data, item.sha!, kindFor(item.path)); }
     for (const path of plan.deleteLocal) { this.assertActive(signal); await this.deps.vault.removeSafe(path, signal); this.assertActive(signal); delete paths[path]; }
@@ -116,8 +119,7 @@ export class SyncEngine {
 function impactFor(plan: Awaited<ReturnType<typeof buildSyncPlan>>): TransitionImpact {
   return { upload: plan.upload.map(item => item.path), download: plan.download.map(item => item.path), localDelete: plan.deleteLocal, remoteDelete: plan.deleteRemote, conflicts: plan.conflicts.map(item => item.path) };
 }
-/** Only known text formats get line-merge conflicts; anything else (pptx, webp, docx...) is kept intact as binary. */
-export function kindFor(path: string): SyncFileKind { return /\.json$/i.test(path) ? "json" : /\.(md|markdown|txt|css|csv|tsv|canvas|html?|xml|svg|ya?ml|js|ts|tex|bib)$/i.test(path) ? "text" : "binary"; }
+
 function isNewVault(metadata: SyncMetadata): boolean { return metadata.version === 2 && !metadata.vaultId && !metadata.checkpointId && !metadata.repo.owner && !metadata.repo.name && !metadata.repo.branch && !metadata.base.commit && !metadata.base.tree && Object.keys(metadata.paths).length === 0; }
 function cancelled(): Error { return Object.assign(new Error("Cancelled"), { name: "AbortError" }); }
 function isAbort(error: unknown): boolean { return error instanceof Error && error.name === "AbortError"; }
