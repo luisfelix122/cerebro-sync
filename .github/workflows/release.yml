@@ -1,0 +1,49 @@
+name: Release
+
+# Pushing a tag equal to manifest.json's version (e.g. 0.1.2) builds the plugin
+# and publishes main.js + manifest.json as a GitHub release, installable via BRAT.
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24.18.1
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Verify tag matches manifest version
+        run: test "$(node -p "require('./manifest.json').version")" = "$GITHUB_REF_NAME"
+      - name: Quality gates
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test -- --run
+      - name: Build with the public OAuth client ID
+        env:
+          # Public device-flow client ID only; never a secret.
+          CEREBRO_GITHUB_CLIENT_ID: ${{ vars.CEREBRO_GITHUB_CLIENT_ID || 'Ov23liAbfzDZbBUufSQr' }}
+        run: npm run build
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" main.js manifest.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Cerebro Sync $GITHUB_REF_NAME" \
+            --notes-file .github/release-notes.md
