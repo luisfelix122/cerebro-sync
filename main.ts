@@ -1,4 +1,4 @@
-import { Notice, Plugin, PluginSettingTab, Setting, requestUrl, type App } from "obsidian";
+import { Modal, Notice, Plugin, PluginSettingTab, Setting, requestUrl, type App } from "obsidian";
 import { GitHubAuthService, GitHubClient, GitDataRemoteAdapter, githubDeviceClientId, GitHubRequestError } from "./src/adapters/github";
 import { ObsidianLifecycle } from "./src/adapters/obsidian/lifecycle";
 import { PluginDataStore } from "./src/adapters/obsidian/plugin-store";
@@ -68,7 +68,20 @@ class CerebroSyncSettingsTab extends PluginSettingTab {
   display(): void {
     const { containerEl } = this; containerEl.empty(); const settings = this.plugin.getSettings();
     containerEl.createEl("h2", { text: "Cerebro Sync" });
-    new Setting(containerEl).setName("GitHub device flow").setDesc(deviceFlowMessage(githubDeviceClientId !== undefined)).addButton(button => button.setButtonText("Connect in browser").setCta().onClick(async () => { try { const flow = await this.plugin.getAuth().beginDeviceFlow(); new Notice(`Open ${flow.verificationUri} and enter code ${flow.userCode}.`); await this.plugin.getAuth().pollDeviceFlow(flow); new Notice("GitHub connected. Select a repository and branch below."); } catch (error) { new Notice(error instanceof Error ? error.message : "Could not connect to GitHub."); } }));
+    new Setting(containerEl).setName("GitHub device flow").setDesc(deviceFlowMessage(githubDeviceClientId !== undefined)).addButton(button => button.setButtonText("Connect in browser").setCta().onClick(async () => {
+      button.setDisabled(true); button.setButtonText("Connecting...");
+      const cancel = new AbortController(); let modal: DeviceCodeModal | undefined;
+      try {
+        const flow = await this.plugin.getAuth().beginDeviceFlow();
+        modal = new DeviceCodeModal(this.app, flow.userCode, flow.verificationUri, () => cancel.abort()); modal.open();
+        await this.plugin.getAuth().pollDeviceFlow(flow, cancel.signal);
+        modal.finish(); new Notice("GitHub connected. Select a repository and branch below.", 8000); this.display();
+      } catch (error) {
+        modal?.finish();
+        if (!(error instanceof Error && error.name === "AbortError")) new Notice(`Could not connect to GitHub: ${error instanceof Error ? error.message : "unknown error"}`, 15000);
+        button.setDisabled(false); button.setButtonText("Connect in browser");
+      }
+    }));
     let pat = "";
     new Setting(containerEl).setName("Personal access token").setDesc("Fallback when device flow is unavailable. The value is masked and stored only in this plugin's data file.").addText(text => { text.setPlaceholder("github_pat_..."); text.inputEl.type = "password"; text.onChange(value => { pat = value; }); }).addButton(button => button.setButtonText("Save token").onClick(async () => { await this.plugin.getAuth().savePat(pat); new Notice("Token saved."); }));
     new Setting(containerEl).setName("Repository owner").addText(text => text.setValue(settings.repository?.owner ?? "").onChange(async owner => this.plugin.saveSettings({ ...settings, repository: { owner, name: settings.repository?.name ?? "", branch: settings.repository?.branch ?? "main" } })));
@@ -85,7 +98,27 @@ class CerebroSyncSettingsTab extends PluginSettingTab {
   }
 }
 
-
-
-
-
+/** Keeps the device code on screen, copies it and opens GitHub, so nothing has to be read from a short-lived notice. */
+class DeviceCodeModal extends Modal {
+  private connected = false;
+  constructor(app: App, private readonly code: string, private readonly uri: string, private readonly onCancel: () => void) { super(app); }
+  onOpen(): void {
+    const { contentEl } = this; contentEl.empty();
+    contentEl.createEl("h2", { text: "Connect GitHub" });
+    contentEl.createEl("p", { text: "1. Copy this code (it is copied automatically when possible):" });
+    const code = contentEl.createEl("div", { text: this.code }); code.style.fontSize = "2em"; code.style.fontFamily = "var(--font-monospace)"; code.style.textAlign = "center"; code.style.userSelect = "all"; code.style.margin = "0.5em 0";
+    contentEl.createEl("p", { text: `2. Open ${this.uri}, paste the code and authorize Cerebro Sync.` });
+    contentEl.createEl("p", { text: "3. Come back here: this window closes by itself once GitHub confirms." });
+    const buttons = new Setting(contentEl);
+    buttons.addButton(button => button.setButtonText("Copy code and open GitHub").setCta().onClick(() => { void this.copyAndOpen(); }));
+    buttons.addButton(button => button.setButtonText("Cancel").onClick(() => this.close()));
+    void this.copyAndOpen();
+  }
+  /** Closes without cancelling the pending authorization (success or error already handled). */
+  finish(): void { this.connected = true; this.close(); }
+  onClose(): void { this.contentEl.empty(); if (!this.connected) this.onCancel(); }
+  private async copyAndOpen(): Promise<void> {
+    try { await window.navigator.clipboard.writeText(this.code); new Notice("Code copied."); } catch { /* clipboard may be unavailable; the code stays on screen */ }
+    window.open(this.uri);
+  }
+}
