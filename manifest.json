@@ -1,7 +1,7 @@
 {
   "id": "cerebro-sync",
   "name": "Cerebro Sync",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "minAppVersion": "1.7.0",
   "description": "Incremental, conflict-safe GitHub synchronization for Obsidian.",
   "author": "Cerebro Sync",
